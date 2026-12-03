@@ -29,13 +29,14 @@ bash scripts/run_policy.sh python -m dexjoco.data.replay_policy \
 
 ## 2. 在 dexmani_policy 训练策略
 
-自定义配方的 `defaults` 先引用 `dp`（RGB）或 `dp3`（点云），再引用共用的 `dexjoco` 配置。RGB 与点云融合的流匹配策略使用 `flowmatch_dexjoco` 配方。三种策略共用同一份 Zarr，以 `proprio` 为本体状态，以 `action_rotvec` 为监督目标。
+训练时选择基础配方 `dp`（RGB）、`dp3`（点云）或 `flowmatch`（RGB 与点云），并用 `+eval=dexjoco_env` 加载 DexJoCo 的数据和环境配置。三种策略共用同一份 Zarr，以 `proprio` 为本体状态，以 `action_rotvec` 为监督目标。
 
-在 `dexmani_policy` 根目录运行，可将 `flowmatch_dexjoco` 换为 `dp3_dexjoco`。默认评测沿用训练 Zarr 的随机化条件。
+在 `dexmani_policy` 根目录运行。默认评测沿用训练 Zarr 的随机化条件。
 
 ```bash
-bash scripts/training/train.sh flowmatch_dexjoco task_name=water_plant \
-  hydra.run.dir=experiments/train/water_plant/run01
+RECIPE=flowmatch  # 也可使用 dp 或 dp3
+RUN=experiments/train/${RECIPE}/water_plant/run01
+bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant hydra.run.dir="$RUN"
 ```
 
 ## 3. 在 dexmani_policy 评测策略
@@ -44,7 +45,7 @@ bash scripts/training/train.sh flowmatch_dexjoco task_name=water_plant \
 
 ```bash
 bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate \
-  --checkpoint experiments/train/water_plant/run01/checkpoints/latest.pt
+  --checkpoint "$RUN/checkpoints/latest.pt"
 ```
 
 同一 checkpoint 可在评测命令后加 `--randomize`（`rand_full`）或 `--no-randomize`（`rand_obj`）切换视觉随机化。单模型评测和 `dexmani_policy.eval_pipeline` 都支持这两个选项，命令行优先于配方显式指定的 `env_kwargs.randomize`。
