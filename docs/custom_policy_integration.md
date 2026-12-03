@@ -9,7 +9,7 @@ and `tasks/`. The OpenPI client in
 reference for this path. The LeRobot reference under
 [`docs/reference_code`](reference_code) illustrates `async_inference` reuse.
 
-For DP/DP3 with the standalone v1.1 environments, use the
+For DP, DP3 and FlowMatch with the standalone v1.1 environments, use the
 [dexmani_policy guide](dexmani_policy.md). Its proprioception layout and native
 rotvec interface differ from the quaternion wrapper described here.
 

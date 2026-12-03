@@ -5,15 +5,15 @@
 ## 仓库分工
 
 - DexJoCo 提供任务环境、共享观测和官方示教导出。转换与评测共用 `DexJoCoEnv`，Zarr 交接目录是 `dexmani_policy/robot_data/dexjoco/`。
-- `dexmani_policy` 负责训练配方、续训和评测。训练只依赖策略代码和 Zarr，评测通过 `DexJoCoRunner` 按需导入 DexJoCo，并复用 `SimRunner`。 [DP/DP3 使用指南](docs/dexmani_policy.md)
+- `dexmani_policy` 负责训练配方、续训和评测。训练只依赖策略代码和 Zarr，评测通过 `DexJoCoRunner` 按需导入 DexJoCo，并复用 `SimRunner`。 [策略使用指南](docs/dexmani_policy.md)
 
 ## 实现与实验契约
 
 - 修改前查阅实现、调用方和文档。尊重已有工作区改动，只修改当前任务涉及的代码并同步引用。沿用局部风格，文件、函数和变量用 `snake_case`，类用 `PascalCase`。
 - 优先直接实现，复用已有逻辑。避免为推测需求增加抽象、重试和回退。校验只放在真实边界，清理无当前用途的兼容分支、内容哈希和重复校验。保留原始异常，正确释放仿真和渲染资源。
-- DP/DP3 使用固定 v1.1 仿真、模型资源和官方数据。OpenPI 与遥操作遵循各自接口。 [v1.1 来源](dexjoco/UPSTREAM.md)
-- 原始示教以 `float64` 的 `wxyz` 四元数动作回放，策略执行使用原生 `rotvec`。双臂按右臂位姿、右手、左臂位姿、左手排列。`observation[t]` 在执行 `action[t]` 前采集，状态输入只取本体状态。
-- 控制周期为 `0.02 s`，物理步长为 `0.002 s`。录像由控制周期定帧率。无界面渲染使用 EGL，保留原生任务视觉更新，说明点云坐标系、单位和相机约定。
+- DP、DP3 和 FlowMatch 使用固定 v1.1 仿真、模型资源和官方数据。OpenPI 与遥操作遵循各自接口。 [v1.1 来源](dexjoco/UPSTREAM.md)
+- 导出和 Zarr 专家回放逐行执行官方 `float64` 的 `wxyz` 四元数动作。训练及策略评测使用对应的 `action_rotvec`。每条专家轨迹须通过原生成功判定。双臂按右臂位姿、右手、左臂位姿、左手排列。`observation[t]` 在执行 `action[t]` 前采集，状态输入只取本体状态。
+- 原生环境控制周期为 `0.02 s`，物理步长为 `0.002 s`。DexMani 策略每个动作执行一个原生控制步。数据文件沿用官方 30 FPS 时间轴，录像读取环境的 `render_fps`。无界面渲染使用 EGL，保留原生任务视觉更新，说明点云坐标系、单位和相机约定。
 
 ## 执行与验收
 

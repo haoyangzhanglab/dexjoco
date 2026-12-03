@@ -10,16 +10,23 @@ from gymnasium import spaces
 from dexjoco.common import CONTROL_TIMESTEP
 from dexjoco.env_factory import TaskEnv, make_env
 
+SIMULATOR_REVISION = "12ea8ffea2671072f4630a0c83d9233f308a59d4"
+POLICY_OBSERVATIONS = ("proprio", "rgb", "point_cloud", "camera_intrinsic", "camera_extrinsic")
+
 
 def _policy_info(info: dict) -> dict:
-    success = bool(info.pop("is_success"))
+    success = bool(info["is_success"])
     info.update(success=success, success_condition=success)
     return info
 
 
-def depth_to_point_cloud(rgb, depth, *, fovy, position, rotation, far, num_points):
+def camera_intrinsic(height, width, fovy):
+    focal = 0.5 * height / np.tan(np.deg2rad(fovy) / 2)
+    return np.array(((focal, 0, (width - 1) / 2), (0, focal, (height - 1) / 2), (0, 0, 1)))
+
+
+def depth_to_point_cloud(rgb, depth, *, intrinsic, position, rotation, far, num_points):
     """Metric depth to world XYZ (meters) and RGB [0, 1], at pixel centers."""
-    height, width = depth.shape
     valid = np.flatnonzero(np.isfinite(depth) & (depth > 0) & (depth < far * (1 - 1e-5)))
     if not len(valid):
         raise ValueError("The ego camera has no valid depth pixels")
@@ -27,10 +34,9 @@ def depth_to_point_cloud(rgb, depth, *, fovy, position, rotation, far, num_point
     indices = valid[np.linspace(0, len(valid) - 1, num_points).astype(np.int64)]
     v, u = np.unravel_index(indices, depth.shape)
     z = depth[v, u]
-    focal = 0.5 * height / np.tan(np.deg2rad(fovy) / 2)
     camera_points = np.column_stack((
-        (u + 0.5 - width / 2) * z / focal,
-        -(v + 0.5 - height / 2) * z / focal,
+        (u - intrinsic[0, 2]) * z / intrinsic[0, 0],
+        -(v - intrinsic[1, 2]) * z / intrinsic[1, 1],
         -z,
     ))
     # MuJoCo camera axes: +x right, +y up, -z forward.
@@ -42,7 +48,7 @@ class DexJoCoEnv(gym.Wrapper):
     env: TaskEnv
 
     def __init__(
-        self, task_name, *, sensor_modalities=("proprio", "rgb", "point_cloud"),
+        self, task_name, *, sensor_modalities=POLICY_OBSERVATIONS,
         action_format="rotvec", render_width=224, render_height=224, num_points=4096,
         randomize=False, randomize_dynamics=False, offsamples=0, record_video=False,
     ):
@@ -55,11 +61,13 @@ class DexJoCoEnv(gym.Wrapper):
         self.camera = "back" if task_name.startswith("bimanual_") else "front"
         self.camera_id = self.env.model.camera(self.camera).id
         self.dt = CONTROL_TIMESTEP
-        self.metadata = {"render_modes": ["rgb_array"], "render_fps": round(1 / self.dt)}
+        self.metadata = {"render_modes": ["rgb_array"], "render_fps": self.env.metadata["render_fps"]}
         self.record_video = record_video
         self.video_frames = []
         native_spaces = cast(spaces.Dict, self.env.observation_space)
         observation_spaces = {
+            "camera_intrinsic": spaces.Box(-np.inf, np.inf, (9,), dtype=np.float32),
+            "camera_extrinsic": spaces.Box(-np.inf, np.inf, (12,), dtype=np.float32),
             "proprio": native_spaces["agent_pos"],
             "rgb": cast(spaces.Dict, native_spaces["pixels"])["ego"],
             "point_cloud": spaces.Box(-np.inf, np.inf, (num_points, 6), dtype=np.float32),
@@ -75,6 +83,8 @@ class DexJoCoEnv(gym.Wrapper):
     @property
     def data_processing(self) -> dict:
         return {
+            "camera_intrinsic": {"camera": self.camera, "layout": "opencv_K_row_major_pixel_centers"},
+            "camera_extrinsic": {"camera": self.camera, "layout": "world_to_opencv_3x4_row_major"},
             "proprio": {"layout": "right_pose_wxyz_fingers_then_left_if_bimanual"},
             "rgb": {
                 "camera": "ego", "source": "native_renderer",
@@ -90,6 +100,18 @@ class DexJoCoEnv(gym.Wrapper):
         self.rgb = raw["pixels"]["ego"]
         observation = {"proprio": raw["agent_pos"], "rgb": self.rgb}
         observation_spaces = cast(spaces.Dict, self.observation_space).spaces
+        model, data = self.env.model, self.env.data
+        if "camera_intrinsic" in observation_spaces or "point_cloud" in observation_spaces:
+            height, width = self.rgb.shape[:2]
+            intrinsic = camera_intrinsic(height, width, model.cam_fovy[self.camera_id])
+        if "camera_intrinsic" in observation_spaces:
+            observation["camera_intrinsic"] = intrinsic.astype(np.float32).ravel()
+        if "camera_extrinsic" in observation_spaces:
+            # Convert world-to-MuJoCo camera axes (right, up, back) to OpenCV (right, down, forward).
+            rotation = data.cam_xmat[self.camera_id].reshape(3, 3).T.copy()
+            rotation[1:] *= -1
+            extrinsic = np.column_stack((rotation, -rotation @ data.cam_xpos[self.camera_id]))
+            observation["camera_extrinsic"] = extrinsic.astype(np.float32).ravel()
         if "point_cloud" in observation_spaces:
             # Reuse the RGB renderer and scene options without advancing visual effects again.
             renderer = cast(mujoco.Renderer, self.env.renderer)
@@ -98,9 +120,8 @@ class DexJoCoEnv(gym.Wrapper):
                 depth = self.env.render_camera(self.camera)
             finally:
                 renderer.disable_depth_rendering()
-            model, data = self.env.model, self.env.data
             observation["point_cloud"] = depth_to_point_cloud(
-                self.rgb, depth, fovy=model.cam_fovy[self.camera_id],
+                self.rgb, depth, intrinsic=intrinsic,
                 position=data.cam_xpos[self.camera_id],
                 rotation=data.cam_xmat[self.camera_id].reshape(3, 3),
                 far=model.vis.map.zfar * model.stat.extent, num_points=self.num_points,
@@ -113,10 +134,10 @@ class DexJoCoEnv(gym.Wrapper):
         return self.observation(raw), _policy_info(info)
 
     def step(self, action):
-        raw, reward, terminated, truncated, info = self.env.step(action)
-        observation = self.observation(raw)
         if self.record_video:
             self.video_frames.append(self.rgb)
+        raw, reward, terminated, truncated, info = self.env.step(action)
+        observation = self.observation(raw)
         return observation, reward, terminated, truncated, _policy_info(info)
 
     def render(self):
