@@ -41,19 +41,18 @@ bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant
 
 ## 3. 在 dexmani_policy 评测策略
 
-评测从 checkpoint 恢复策略。`DexJoCoRunner` 调用 `DexJoCoEnv`，复用 `SimRunner` 的闭环评测流程，向环境发送原生绝对旋转向量动作。每个预测动作推进一个原生控制步，成功由原生任务判定。单模型评测的默认回合数为 50，环境依次使用种子 1000–1049。策略的 Torch 随机流在每次评测开始时初始化一次。可用 `--seed` 和 `--episodes` 覆盖默认值，或用 `--seeds` 明确列出环境种子。录像按原生环境的 30 FPS 编码。在 `dexmani_policy` 根目录运行。
+评测从 checkpoint 恢复策略。`DexJoCoRunner` 调用 `DexJoCoEnv`，与 DexManiSim 共用单回合策略执行逻辑，向环境发送原生绝对旋转向量动作。每个预测动作推进一个原生控制步，成功由原生任务判定。默认恢复 latest 的 EMA 权重，按评测种子 0、1、2 串行创建环境。每组初始化一次策略 Torch 随机流，连续 reset 并执行 50 回合后关闭环境。可用 `--eval-seeds` 和 `--episodes-per-seed` 覆盖默认值。录像按原生环境的 30 FPS 编码。在 `dexmani_policy` 根目录运行。
 
 ```bash
-bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate \
-  --checkpoint "$RUN/checkpoints/latest.pt"
+bash scripts/eval/evaluate.sh "$RUN"
 ```
 
-同一 checkpoint 可在评测命令后加 `--randomize`（`rand_full`）或 `--no-randomize`（`rand_obj`）切换视觉随机化。单模型评测和 `dexmani_policy.eval_pipeline` 都支持这两个选项，命令行优先于配方显式指定的 `env_kwargs.randomize`。
+同一 checkpoint 可在评测命令后加 `--randomize`（`rand_full`）或 `--no-randomize`（`rand_obj`）切换视觉随机化。命令行优先于配方显式指定的 `env_kwargs.randomize`。
 
-上面的启动器在导入 NumPy 前配置回放数值环境并选择 EGL。回合结果写入 `eval/` 下的 `result_details.json`。`dexjoco.train_group` 来自训练 Zarr 的随机化设置，随 checkpoint 保存。`dexjoco.eval_group` 来自本次评测环境。结果还记录仿真提交、感知输入和动作块执行步数。追加 `--video` 可同时保存录像。
+评测入口默认选择 EGL。如需沿用示教回放的 BLAS 和 NumPy 设置，可执行 `bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN"`。回合结果写入 `eval/` 下的 `result_details.json`。`dexjoco.train_group` 来自训练 Zarr 的随机化设置，随 checkpoint 保存。`dexjoco.eval_group` 来自本次评测环境。结果还记录仿真提交、感知输入和动作块执行步数，`policy_rng=seed_once_per_eval_seed` 表示每组共享一个 Torch 随机流。追加 `--video` 可同时保存录像。
 
 ### 与论文表 II 的对照
 
-上面的 v1.1 命令只做一组评测。论文按任务和随机化条件训练一次，同一策略评测 3 个种子、每组 50 回合，报告各组成功率的均值和标准差。`rand-obj` 和 `rand-full` 各自训练和测试。论文描述 30 Hz 控制、异步推理和重叠动作块融合。此处的本地 runner 在 v1.1 原生环境中同步执行预测动作块，每步 0.02 秒。比较时应明确这两种部署条件以及策略所用相机、深度、标定和本体输入。[论文 §III-E、§IV 和表 II](https://arxiv.org/html/2605.16257v2#S4) · [官方部署说明](https://github.com/brave-eai/dexjoco/blob/8d23b0fab23b17a58c4b55f3942e17013aaf8267/docs/custom_policy_integration.md)
+上面的命令报告各组成功率的均值和样本标准差。论文按任务和随机化条件训练一次，同一策略评测 3 个种子、每组 50 回合，报告各组成功率的均值和标准差。`rand-obj` 和 `rand-full` 各自训练和测试。论文描述 30 Hz 控制、异步推理和重叠动作块融合。此处的本地 runner 在 v1.1 原生环境中同步执行预测动作块，每步 0.02 秒。比较时应明确这两种部署条件以及策略所用相机、深度、标定和本体输入。[论文 §III-E、§IV 和表 II](https://arxiv.org/html/2605.16257v2#S4) · [官方部署说明](https://github.com/brave-eai/dexjoco/blob/8d23b0fab23b17a58c4b55f3942e17013aaf8267/docs/custom_policy_integration.md)
 
-[策略安装说明](https://github.com/haoyangzhanglab/dexmani_policy#快速使用) · [DexJoCo 仿真来源](../dexjoco/UPSTREAM.md)
+[策略安装说明](https://github.com/haoyangzhanglab/dexmani_policy#安装) · [DexJoCo 仿真来源](../dexjoco/UPSTREAM.md)

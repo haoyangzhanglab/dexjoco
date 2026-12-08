@@ -5,7 +5,7 @@
 ## 仓库分工
 
 - DexJoCo 提供任务环境、共享观测和官方示教导出。转换与评测共用 `DexJoCoEnv`，Zarr 交接目录是 `dexmani_policy/robot_data/dexjoco/`。
-- `dexmani_policy` 负责训练配方、续训和评测。训练只依赖策略代码和 Zarr，评测通过 `DexJoCoRunner` 按需导入 DexJoCo，并复用 `SimRunner`。 [策略使用指南](docs/dexmani_policy.md)
+- `dexmani_policy` 负责训练配方、续训和评测。训练只依赖策略代码和 Zarr，评测通过 `DexJoCoRunner` 按需导入 DexJoCo，与 DexManiSim 共用单回合策略执行逻辑。 [策略使用指南](docs/dexmani_policy.md)
 
 ## 实现与实验契约
 

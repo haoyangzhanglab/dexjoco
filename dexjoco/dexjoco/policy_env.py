@@ -50,10 +50,10 @@ class DexJoCoEnv(gym.Wrapper):
     def __init__(
         self, task_name, *, sensor_modalities=POLICY_OBSERVATIONS,
         action_format="rotvec", render_width=224, render_height=224, num_points=4096,
-        randomize=False, randomize_dynamics=False, offsamples=0, record_video=False,
+        randomize=False, randomize_dynamics=False, offsamples=0, record_video=False, seed: int | None = None,
     ):
         super().__init__(make_env(
-            task_name, render_mode="rgb_array", action_format=action_format,
+            task_name, render_mode="rgb_array", action_format=action_format, seed=seed,
             render_width=render_width, render_height=render_height,
             randomize=randomize, randomize_dynamics=randomize_dynamics, offsamples=offsamples,
         ))
@@ -63,7 +63,7 @@ class DexJoCoEnv(gym.Wrapper):
         self.dt = CONTROL_TIMESTEP
         self.metadata = {"render_modes": ["rgb_array"], "render_fps": self.env.metadata["render_fps"]}
         self.record_video = record_video
-        self.video_frames = []
+        self.video_frames: list[np.ndarray] = []
         native_spaces = cast(spaces.Dict, self.env.observation_space)
         observation_spaces = {
             "camera_intrinsic": spaces.Box(-np.inf, np.inf, (9,), dtype=np.float32),
