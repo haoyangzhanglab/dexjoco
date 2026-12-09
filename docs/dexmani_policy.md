@@ -31,7 +31,7 @@ bash scripts/run_policy.sh python -m dexjoco.data.replay_policy \
 
 训练时选择基础配方 `dp`（RGB）、`dp3`（点云）或 `flowmatch`（RGB 与点云），并用 `+eval=dexjoco_env` 加载 DexJoCo 的数据和环境配置。三种策略共用同一份 Zarr，以 `proprio` 为本体状态，以 `action_rotvec` 为监督目标。
 
-在 `dexmani_policy` 根目录运行。默认评测沿用训练 Zarr 的随机化条件。
+训练时根据 Zarr 的随机化设置，将训练组记录在 checkpoint 的 `training_data.train_group` 中。评测环境的随机化条件由评测协议独立指定。在 `dexmani_policy` 根目录运行以下训练命令。
 
 ```bash
 RECIPE=flowmatch  # 也可使用 dp 或 dp3
@@ -47,9 +47,9 @@ bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant
 bash scripts/eval/evaluate.sh "$RUN"
 ```
 
-同一 checkpoint 可在评测命令后加 `--randomize`（`rand_full`）或 `--no-randomize`（`rand_obj`）切换视觉随机化。命令行优先于配方显式指定的 `env_kwargs.randomize`。
+正式评测默认使用 `rand_obj`（`randomize=False`）。在命令后加 `--randomize` 可显式启用 `rand_full` 视觉随机化，加 `--no-randomize` 可显式选择 `rand_obj`。两种条件下动力学随机化均固定关闭（`randomize_dynamics=False`），与训练 Zarr 和 checkpoint 保存的随机化设置无关。比较不同策略时须使用相同的评测随机化条件。
 
-评测入口默认选择 EGL。如需沿用示教回放的 BLAS 和 NumPy 设置，可执行 `bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN"`。回合结果写入 `eval/` 下的 `result_details.json`。`dexjoco.train_group` 来自训练 Zarr 的随机化设置，随 checkpoint 保存。`dexjoco.eval_group` 来自本次评测环境。结果还记录仿真提交、感知输入和动作块执行步数，`policy_rng=seed_once_per_eval_seed` 表示每组共享一个 Torch 随机流。追加 `--video` 可同时保存录像。
+评测入口默认选择 EGL。如需沿用示教回放的 BLAS 和 NumPy 设置，可执行 `bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN"`。结果默认写入 `$RUN/eval/<eval_id>/result_details.json`。`dexjoco.train_group` 记录训练组，`protocol.env_kwargs` 记录传给环境的参数，`dexjoco.eval_group` 和 `dexjoco.randomize_dynamics` 记录从评测环境读取的实际条件。结果还记录仿真提交、感知输入和动作块执行步数，`policy_rng=seed_once_per_eval_seed` 表示每组共享一个 Torch 随机流。追加 `--video` 可同时保存录像。
 
 ### 与论文表 II 的对照
 
