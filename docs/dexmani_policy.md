@@ -1,58 +1,124 @@
-# DexJoCo 示教导出、训练与评测
+# DexJoCo 单臂 rand_obj 训练与评测
 
-DexJoCo 提供任务环境、示教导出和共享观测。两个仓库以 Zarr 交接数据。训练只依赖 `dexmani_policy` 和 Zarr，导出与评测使用安装了 `dexjoco[policy]` 的 `policy` 环境。
+DP3、ManiFlow 和 FlowMatch 共用六项任务的示教，每个任务单独训练和评测。已有 `robot_data/dexjoco/<task>.zarr` 时，可[直接训练](#2-在策略仓库训练与续训)。
+
+以下命令假设 `dexjoco/` 和 `DexMani_Policy/` 位于同一目录。按 [DexMani Policy 安装说明](https://github.com/haoyangzhanglab/dexmani_policy#安装与数据准备) 准备 Conda `policy` 环境，安装与 PyTorch、CUDA 匹配的 PyTorch3D。导出、回放和闭环评测还需在 **DexJoCo 根目录** 安装仿真环境。
+
+```bash
+conda activate policy
+python -m pip install -e './dexjoco[policy]'
+```
 
 ## 1. 在 DexJoCo 导出示教
 
-下载器的 `--group` 可选 `rand_obj`（默认）或 `rand_full`。导出器按官方目录 `<group>/<task>` 确定任务和视觉随机化条件。导出逐行执行官方 float64 四元数动作，每行推进一个原生控制步（20 ms，物理步长 2 ms），在动作前采集观测。额外保持末动作的最多 60 步只用于判定成功。Zarr 的 `fps` 沿用数据文件的 30 FPS，`dt` 记录实际控制周期 0.02 秒。
-
-训练标签和本体状态直接读取官方 Parquet 的 `action_rotvec` 和 `observation.state`，并以 float32 保存。专家回放使用 Zarr 中原精度的 `data/action` 和该回合的初始场景。官方训练集的 RGB 为 640×640 AV1 视频。本地策略从仿真渲染 224×224 RGB 及其配准深度。RGB 取自单臂 `front` 或双臂 `back` 相机，点云由同帧深度反投影到世界坐标（米）。相机内参为整数像素中心的 3×3 矩阵，外参为世界到 OpenCV 相机的 3×4 矩阵，均以 float32 按行展开。
-
-以 `water_plant` 为例，在 DexJoCo 根目录执行。
+在 **DexJoCo 根目录** 下载 [v1.1 示教](https://huggingface.co/datasets/DexJoCo/DexJoCo-Datasets-v1.1)，回放官方动作并通过 EGL 渲染双相机 RGB-D。只导出一项任务时，设置 `TASKS=(click_mouse)` 即可。
 
 ```bash
+OUT=../DexMani_Policy/robot_data/dexjoco
+TASKS=(water_plant hammer_nail pick_bucket fold_glasses pinch_tongs click_mouse)
 bash scripts/run_policy.sh python -m dexjoco.data.lerobot \
-  --output datasets/lerobot_v11 --tasks water_plant
-bash scripts/run_policy.sh python -m dexjoco.data.convert_policy \
-  --dataset-dir datasets/lerobot_v11/rand_obj/water_plant \
-  --output datasets/policy/water_plant.zarr
+  --output datasets/lerobot_v11 --group rand_obj --tasks "${TASKS[@]}"
+
+for task in "${TASKS[@]}"; do
+    bash scripts/run_policy.sh python -m dexjoco.data.convert_policy \
+      --dataset-dir "datasets/lerobot_v11/rand_obj/$task" \
+      --output "$OUT/$task.zarr" || break
+done
 ```
 
-导出器直接将 RGB 和点云按每块 4 帧用 Zstd 无损压缩。`meta` 保存回合边界与官方初始场景。独立回放逐帧核对本体状态及训练动作标签。默认检查全部回合，加 `--episode 0` 可选择首条，`--check-visuals` 可重新渲染并逐值核对全部观测。
+每个任务 100 回合，六项共 237,392 帧，约 23.33 GiB。每条轨迹都须通过任务原生成功判定。导出器不会覆盖已有目录。
+
+以下命令核对 `click_mouse` 首回合的图像、标定和点云。去掉 `--episode 0 --check-visuals` 可检查该任务全部回合的成功判定、本体状态和动作标签。
 
 ```bash
 bash scripts/run_policy.sh python -m dexjoco.data.replay_policy \
-  --zarr datasets/policy/water_plant.zarr --check-visuals
+  --zarr "$OUT/click_mouse.zarr" --episode 0 --check-visuals
 ```
 
-将整个 Zarr 目录移到 `dexmani_policy/robot_data/dexjoco/water_plant.zarr`。两组数据同时使用时，分别指定输出路径，在训练命令中用 `zarr_path=...` 选择。
+## 2. 在策略仓库训练与续训
 
-## 2. 在 dexmani_policy 训练策略
+从本节起在 **DexMani_Policy 根目录** 运行。三种策略都使用本体状态 `proprio` 和动作标签 `action_rotvec`，默认读取预采样的 1024 点。
 
-训练时选择基础配方 `dp`（RGB）、`dp3`（点云）或 `flowmatch`（RGB 与点云），并用 `+eval=dexjoco_env` 加载 DexJoCo 的数据和环境配置。三种策略共用同一份 Zarr，以 `proprio` 为本体状态，以 `action_rotvec` 为监督目标。
+| 配方 | 视觉输入 |
+|---|---|
+| `dp3` | 点云 XYZ |
+| `maniflow` | 点云 XYZRGB，编码器再采样到 256 点 |
+| `flowmatch` | 点云 XYZ、主相机 RGB、内参和外参 |
 
-训练时根据 Zarr 的随机化设置，将训练组记录在 checkpoint 的 `training_data.train_group` 中。评测环境的随机化条件由评测协议独立指定。在 `dexmani_policy` 根目录运行以下训练命令。
+以下示例用 DP3 训练 `click_mouse`。改用 FlowMatch 时，先在 `policy` 环境执行 `bash scripts/download_pretrained.sh` 下载 DINOv2-small 权重。
 
 ```bash
-RECIPE=flowmatch  # 也可使用 dp 或 dp3
-RUN=experiments/train/${RECIPE}/water_plant/run01
-bash scripts/training/train.sh "$RECIPE" +eval=dexjoco_env task_name=water_plant hydra.run.dir="$RUN"
+conda activate policy
+POLICY=dp3
+TASK=click_mouse
+RUN="experiments/$POLICY/$TASK/run01"
+python -m dexmani_policy.train --config-name="$POLICY" +eval=dexjoco_env \
+  task_name="$TASK" hydra.run.dir="$RUN"
 ```
 
-## 3. 在 dexmani_policy 评测策略
+可在训练命令末尾加 `+max_updates=100` 先试跑 100 步。继续训练时执行 `python -m dexmani_policy.training.resume --run "$RUN"`。
 
-评测从 checkpoint 恢复策略。`DexJoCoRunner` 调用 `DexJoCoEnv`，与 DexManiSim 共用单回合策略执行逻辑，向环境发送原生绝对旋转向量动作。每个预测动作推进一个原生控制步，成功由原生任务判定。默认恢复 latest 的 EMA 权重，按评测种子 0、1、2 串行创建环境。每组初始化一次策略 Torch 随机流，连续 reset 并执行 50 回合后关闭环境。可用 `--eval-seeds` 和 `--episodes-per-seed` 覆盖默认值。录像按原生环境的 30 FPS 编码。在 `dexmani_policy` 根目录运行。
+**批量训练**覆盖三种策略和六项任务，共 18 组实验。每组默认用 100 条示教、种子 42 训练 100,000 步，结果保存在 `experiments/<policy>/<task>/<run>/`。
 
 ```bash
-bash scripts/eval/evaluate.sh "$RUN"
+conda activate policy
+bash scripts/download_pretrained.sh
+for recipe in dp3 maniflow flowmatch; do
+    bash scripts/train_dexjoco.sh "$recipe" || break
+done
 ```
 
-正式评测默认使用 `rand_obj`（`randomize=False`）。在命令后加 `--randomize` 可显式启用 `rand_full` 视觉随机化，加 `--no-randomize` 可显式选择 `rand_obj`。两种条件下动力学随机化均固定关闭（`randomize_dynamics=False`），与训练 Zarr 和 checkpoint 保存的随机化设置无关。比较不同策略时须使用相同的评测随机化条件。
+做 **4096 点对照**时，另设实验目录，在单任务训练命令中加 `dataset.point_cloud_key=point_cloud_dense` 切换数据源。若要让编码器也使用全部 4096 点，再加 `agent.encoder.num_points=4096`。
 
-评测入口默认选择 EGL。如需沿用示教回放的 BLAS 和 NumPy 设置，可执行 `bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN"`。结果默认写入 `$RUN/eval/<eval_id>/result_details.json`。`dexjoco.train_group` 记录训练组，`protocol.env_kwargs` 记录传给环境的参数，`dexjoco.eval_group` 和 `dexjoco.randomize_dynamics` 记录从评测环境读取的实际条件。结果还记录仿真提交、感知输入和动作块执行步数，`policy_rng=seed_once_per_eval_seed` 表示每组共享一个 Torch 随机流。追加 `--video` 可同时保存录像。
+## 3. 闭环评测
 
-### 与论文表 II 的对照
+将 `RUN` 设为要评测的实验目录。主实验使用 EMA 权重，每次同步执行 8 个动作后重新预测。每个模型用种子 0、1、2 各评测 50 回合。
 
-上面的命令报告各组成功率的均值和样本标准差。论文按任务和随机化条件训练一次，同一策略评测 3 个种子、每组 50 回合，报告各组成功率的均值和标准差。`rand-obj` 和 `rand-full` 各自训练和测试。论文描述 30 Hz 控制、异步推理和重叠动作块融合。此处的本地 runner 在 v1.1 原生环境中同步执行预测动作块，每步 0.02 秒。比较时应明确这两种部署条件以及策略所用相机、深度、标定和本体输入。[论文 §III-E、§IV 和表 II](https://arxiv.org/html/2605.16257v2#S4) · [官方部署说明](https://github.com/brave-eai/dexjoco/blob/8d23b0fab23b17a58c4b55f3942e17013aaf8267/docs/custom_policy_integration.md)
+```bash
+RUN=experiments/dp3/click_mouse/run01
+eval_cmd=(bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN"
+          --checkpoint checkpoints/latest.pt --weights ema --action-steps 8
+          --eval-seeds 0 1 2 --episodes-per-seed 50 --deterministic-cudnn
+          --skip-intermediate-observations)
+"${eval_cmd[@]}"
+```
 
-[策略安装说明](https://github.com/haoyangzhanglab/dexmani_policy#安装) · [DexJoCo 仿真来源](../dexjoco/UPSTREAM.md)
+用同一份权重做动作融合对照时，执行 `"${eval_cmd[@]}" --blend-actions`。两次评测都同步重规划，对照组会融合前后两次预测的重叠动作。[官方推理流程](custom_policy_integration.md#action-chunks)采用异步推理，比较成功率时需注明差异。
+
+结果保存在 `$RUN/eval/<eval_id>/result_details.json`。每项任务报告三个种子的成功率均值和样本标准差。汇总六项任务时，先在每个种子下对六项成功率等权平均，再跨种子统计。
+
+### 录像与回放
+
+录像时省略 `--skip-intermediate-observations`。以下命令先保存主视角录像和动作，再回放同一回合并导出多视角视频。
+
+```bash
+EVAL_DIR="$RUN/eval/replay_example"
+bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.evaluate "$RUN" \
+  --eval-seeds 0 --episodes-per-seed 1 --video --save-replay --output-dir "$EVAL_DIR"
+bash ../dexjoco/scripts/run_policy.sh python -m dexmani_policy.replay_eval \
+  --eval-dir "$EVAL_DIR" --eval-seed 0 --episode-index 0 \
+  --modalities rgb --width 320 --height 320
+```
+
+## 观测与动作约定
+
+`rand_obj` 每回合随机化物体布局和桌高。主视角沿用[任务配置](../configs/rand_obj)，[click_mouse](../configs/rand_obj/click_mouse.yaml) 用右侧相机 `ego_right`，其余五项用正面相机 `ego`。主相机和腕部相机 `handcam_rgb` 均以 320×320 渲染。
+
+FlowMatch 在训练和评测时将主 RGB 全图抗锯齿缩放至 224×224，同步调整内参，点云和外参保持不变。三种策略均不读取腕部图像和深度数组。
+
+Zarr v2 使用无损压缩。`data/` 下的数组按帧对齐，`meta/episode_ends` 记录各回合的结束位置（不含该行）。每行观测采集于对应动作执行前。
+
+| 字段 | 单帧形状与类型 | 含义 |
+|---|---|---|
+| `rgb`、`wrist_rgb` | 320×320×3 uint8 | 主相机、腕部相机 RGB |
+| `depth`、`wrist_depth` | 320×320 uint16 | 光轴深度，单位毫米，0 表示无效 |
+| `camera_intrinsic`、`wrist_camera_intrinsic` | 9 float32 | 3×3 内参，按行展开 |
+| `camera_extrinsic`、`wrist_camera_extrinsic` | 12 float32 | 从机器人 `base` 到 OpenCV 相机系的 3×4 变换，按行展开，平移单位米 |
+| `point_cloud`、`point_cloud_dense` | 1024×6、4096×6 float32 | `base` 系 XYZ（米）和 RGB（0 至 1） |
+| `proprio` | 23 float32 | 世界系末端位置、wxyz 四元数、16 个手指关节实测角 |
+| `action_rotvec` | 22 float32 | 策略目标，世界系绝对位置、旋转向量、16 个手指关节目标 |
+| `action` | 23 float64 | 专家回放使用的原始动作，旋转用 wxyz 四元数表示 |
+
+[点云](../dexjoco/dexjoco/policy_env.py)由主相机的原始浮点深度反投影得到。先在世界系按 `[-0.90, -0.70, 0.90]` 至 `[0.30, 0.70, 1.80]` 米裁剪，再用点云高度的众数估计并移除桌面，不读取仿真桌高。经 5 mm 体素采样后选取 4096 点，再用最远点采样（FPS）选出 1024 点。两份点云的原点均为 XML 的 `base`，位于世界坐标 `[-0.8, 0, 0.924]` 米。保存的毫米深度已量化，精确复现点云需回放示教。
+
+每个动作对应一个 20 ms 控制步，物理步长为 2 ms。数据时间轴与录像沿用每秒 30 帧。

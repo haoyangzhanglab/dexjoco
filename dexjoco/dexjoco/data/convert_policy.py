@@ -2,13 +2,14 @@
 
 import argparse
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import zarr
-from numcodecs import Blosc, Zstd
+from numcodecs import BZ2, LZMA, Blosc, Delta, Zstd
 
 from dexjoco.data.lerobot import (
     DATA_GROUPS,
@@ -17,16 +18,37 @@ from dexjoco.data.lerobot import (
     read_episodes,
 )
 from dexjoco.data.replay_policy import replay_frames
-from dexjoco.policy_env import POLICY_OBSERVATIONS, SIMULATOR_REVISION, DexJoCoEnv
+from dexjoco.policy_env import (
+    EXPORT_OBSERVATIONS,
+    POLICY_OBSERVATIONS,
+    SIMULATOR_REVISION,
+    DexJoCoEnv,
+    sample_point_cloud,
+)
+
+# Time chunks span the full trailing dimensions. Only RGB and 1024 points are hot during training.
+STORAGE = {
+    "rgb": (8, Zstd(12)),
+    "point_cloud": (2, Zstd(9)),
+    "point_cloud_dense": (64, LZMA(preset=6)),
+    "depth": (64, LZMA(preset=6)),
+    "wrist_rgb": (64, LZMA(preset=6)),
+    "wrist_depth": (64, BZ2(9)),
+}
+LOW_DIM = (256, Blosc(cname="zstd", clevel=3, shuffle=Blosc.BITSHUFFLE))
 
 
 def convert_dataset(
-    dataset_dir: str | Path, output: str | Path, *, episodes: int | None = None,
+    dataset_dir: str | Path, output: str | Path, *, episodes: int | None = None, rgb_key: str | None = None,
 ) -> None:
     root = Path(dataset_dir).resolve()
     task, data_group = root.name, root.parent.name
     if data_group not in DATA_GROUPS:
         raise ValueError(f"Expected the official <rand_obj|rand_full>/<task> directory, got {root}")
+    workspace = data_group == "rand_obj" and not task.startswith("bimanual_")
+    if not workspace and rgb_key == "ego_right":
+        raise ValueError("ego_right requires single-arm rand_obj")
+    keys = EXPORT_OBSERVATIONS if workspace else POLICY_OBSERVATIONS
     metadata = json.loads((root / "meta/info.json").read_text())
     output = Path(output)
     if output.exists():
@@ -38,28 +60,39 @@ def convert_dataset(
         staging = Path(directory) / "dataset.zarr"
         group = zarr.open_group(str(staging), mode="w-")
         fields = group.create_group("data")
-        compressor = Blosc(cname="zstd", clevel=3, shuffle=Blosc.BITSHUFFLE)
-        buffers: dict[str, list[np.ndarray]] = {key: [] for key in (*POLICY_OBSERVATIONS, "action", "action_rotvec")}
+        buffers: dict[str, list[np.ndarray]] = {key: [] for key in (*keys, "action", "action_rotvec")}
+        arrays = {}
+        pending = []
         episode_ends = []
         initial_states = []
 
-        def flush() -> None:
-            if not buffers["proprio"]:
-                return
-            for key, values in buffers.items():
-                batch = np.stack(values)
-                if key in fields:
-                    fields[key].append(batch)
-                else:
-                    visual = key in ("rgb", "point_cloud")
-                    fields.create_dataset(
-                        key, data=batch, chunks=(4 if visual else 256, *batch.shape[1:]),
-                        compressor=Zstd(3) if visual else compressor,
-                    )
-                values.clear()
+        def write(item):
+            key, batch = item
+            if key not in arrays:
+                chunk, codec = STORAGE.get(key, LOW_DIM)
+                if not workspace and key in ("rgb", "point_cloud"):
+                    chunk, codec = 4, Zstd(3)
+                arrays[key] = fields.create_dataset(
+                    key, shape=(0, *batch.shape[1:]), dtype=batch.dtype, chunks=(chunk, *batch.shape[1:]),
+                    compressor=codec, order="F" if key == "depth" else "C",
+                    filters=[Delta(dtype="u2")] if key in ("depth", "wrist_depth") else None,
+                )
+            arrays[key].append(batch)
 
-        with closing(DexJoCoEnv(
-            task, action_format="quaternion", randomize=data_group == "rand_full",
+        def flush() -> None:
+            batch = {key: np.stack(values) for key, values in buffers.items()}
+            for values in buffers.values():
+                values.clear()
+            if workspace:
+                batch["point_cloud"] = sample_point_cloud(batch["point_cloud_dense"])
+            # Overlap compression with rendering, keeping only one block in flight.
+            for future in pending:
+                future.result()
+            pending[:] = [writers.submit(write, item) for item in batch.items()]
+
+        with ThreadPoolExecutor(max_workers=4) as writers, closing(DexJoCoEnv(
+            task, action_format="quaternion", randomize=data_group == "rand_full", rgb_key=rgb_key,
+            sensor_modalities=keys,
         )) as env:
             group.attrs.update(
                 task_name=task, action_space="eef_rotvec", dt=env.dt, fps=metadata["fps"],
@@ -85,7 +118,10 @@ def convert_dataset(
                 episode_ends.append(count)
                 initial_states.append(initial)
                 print(f"{task} episode={index} frames={len(actions)}", flush=True)
-        flush()
+            if buffers["proprio"]:
+                flush()
+            for future in pending:
+                future.result()
         meta = group.create_group("meta")
         meta.create_dataset("episode_ends", data=np.asarray(episode_ends, dtype=np.int64))
         meta.attrs["initial_states"] = initial_states
@@ -99,8 +135,10 @@ def main():
     parser.add_argument("--dataset-dir", type=Path, required=True, help="Official <group>/<task> directory")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--episodes", type=int, help="First N episodes; default: all")
+    parser.add_argument("--rgb-key", choices=("ego", "ego_right"),
+                        help="Override the official rand_obj camera for a separate view experiment")
     args = parser.parse_args()
-    convert_dataset(args.dataset_dir, args.output, episodes=args.episodes)
+    convert_dataset(args.dataset_dir, args.output, episodes=args.episodes, rgb_key=args.rgb_key)
 
 
 if __name__ == "__main__":

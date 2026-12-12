@@ -1,5 +1,8 @@
 """Construct the pinned v1.1 tasks without importing LeRobot."""
 
+import os
+import warnings
+
 from dexjoco.envs.bimanual_assembly import BimanualAssemblyEnv
 from dexjoco.envs.bimanual_hanoi import BimanualHanoiEnv
 from dexjoco.envs.bimanual_microwave_cook import BimanualMicrowaveCookEnv
@@ -31,4 +34,11 @@ TASKS = {
 
 
 def make_env(task: str, **kwargs) -> TaskEnv:
+    # NumPy has already loaded OpenBLAS, so changing the kernel here would be too late.
+    if os.environ.get("OPENBLAS_CORETYPE", "").upper() != "HASWELL":
+        warnings.warn(
+            "DexJoCo expects OPENBLAS_CORETYPE=HASWELL. Other kernels can change contact trajectories. "
+            "Launch Python via DexJoCo's scripts/run_policy.sh for consistent export, evaluation and replay.",
+            RuntimeWarning, stacklevel=2,
+        )
     return TASKS[task](**kwargs)
