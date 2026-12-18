@@ -18,7 +18,7 @@ and five bimanual tasks cover tool use, coordination and multi-step manipulation
 
 | Goal | Start here |
 |---|---|
-| Train DP3, ManiFlow or FlowMatch on the six single-arm `rand_obj` tasks | [DexMani Policy guide (中文)](docs/dexmani_policy.md) |
+| Train and evaluate policies on the six single-arm `rand_obj` tasks | [DexMani Policy guide (中文)](docs/dexmani_policy.md) |
 | Run a native v1.1 task or inspect calibrated RGB-D and point clouds | [Gymnasium examples](dexjoco/README.md) |
 | Evaluate or train π0.5 | [OpenPI evaluation](#openpi-evaluation) · [Training](#policy-training) |
 | Collect or replay demonstrations | [Teleoperation](#teleoperation) · [Replay](#demonstration-replay) · [Data conversion](#data-conversion) |

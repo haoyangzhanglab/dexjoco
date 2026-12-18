@@ -9,9 +9,10 @@ and `tasks/`. The OpenPI client in
 reference for this path. The LeRobot reference under
 [`docs/reference_code`](reference_code) illustrates `async_inference` reuse.
 
-For DP, DP3 and FlowMatch with the standalone v1.1 environments, use the
-[dexmani_policy guide](dexmani_policy.md). Its proprioception layout and native
-rotvec interface differ from the quaternion wrapper described here.
+For training and evaluation in the standalone v1.1 environments, see the
+[DexMani Policy guide](dexmani_policy.md). DexMani Policy reads `proprio`
+and sends rotation-vector actions directly to the simulator. The OpenPI
+client described here reads `state` and converts actions to quaternions.
 
 ## Policy Protocol
 
